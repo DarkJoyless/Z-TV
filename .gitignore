@@ -1,0 +1,9 @@
+/build/
+/dist/
+*.exe
+*.zip
+*.user
+.vs/
+.android/
+adbkey*
+preferences*.txt

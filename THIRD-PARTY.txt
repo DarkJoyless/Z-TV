@@ -1,0 +1,12 @@
+Z TV by darkjoyless
+Bundled Windows x64 tools from Genymobile scrcpy v5.0.1. See LICENSE.txt.
+https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1
+Android Debug Bridge (Android Open Source Project) https://android.googlesource.com/platform/packages/modules/adb/
+FFmpeg shared libraries https://ffmpeg.org/legal.html
+SDL 3 https://github.com/libsdl-org/SDL/releases/tag/release-3.4.18
+libusb https://github.com/libusb/libusb/releases/tag/v1.0.30
+Source and build instructions https://github.com/Genymobile/scrcpy/tree/v5.0.1/app
+The bundled components remain the property of their respective authors.
+
+
+
