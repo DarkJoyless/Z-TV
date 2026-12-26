@@ -17,7 +17,9 @@ using Path = System.IO.Path;
 [assembly: AssemblyTitle("Z TV")]
 [assembly: AssemblyProduct("Z TV")]
 [assembly: AssemblyCompany("darkjoyless")]
-[assembly: AssemblyInformationalVersion("Initial release")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyInformationalVersion("1.2")]
 class ZTV
 {
     Window w;
@@ -302,16 +304,71 @@ class ZTV
         return modes[1].IsChecked == true ? 1 : modes[2].IsChecked == true ? 2 : 0;
     }
 
-    void Update()
+    int audioApi;
+
+    // An unknown TV is checked on connection. Never carry the previous TV's restrictions to another IP.
+    void SetAudioSupport(int api)
     {
-        hint.Text = new[]
+        audioApi = api;
+        if (api > 0 && AudioMode(Mode(), api) != Mode())
+            modes[0].IsChecked = true;
+        for (int i = 1; i <= 2; i++)
         {
-            "Sound stays on the TV. The mirror is silent.",
-            "Play the TV audio on this PC.",
-            "Play on both devices. Requires Android 13+ and a compatible app."
-        }[Mode()];
+            bool supported = api == 0 || AudioMode(i, api) == i;
+            RadioButton button = modes[i];
+            button.IsEnabled = supported;
+            button.Opacity = supported ? 1 : .56;
+            string name = i == 1 ? "PC only" : "Both";
+            string requirement = i == 1 ? "Android 11+" : "Android 13+";
+            Get<TextBlock>("soundLabel" + i).Text = supported ? name : name + " · " + requirement;
+            Get<TextBlock>("soundIcon" + i).Text = supported ? (i == 1 ? "\uE770" : "\uE767") : "\uE72E";
+            button.ToolTip = supported ? null : name + " requires " + requirement + ".";
+            ToolTipService.SetShowOnDisabled(button, true);
+        }
+        Update();
     }
 
+    void Update()
+    {
+        if (audioApi > 0 && audioApi < 30)
+            hint.Text = "TV sound only. PC audio requires Android 11 or later.";
+        else if (audioApi >= 30 && audioApi < 33)
+            hint.Text = (Mode() == 1 ? "Sound goes to the PC." : "Sound stays on the TV.") + " Dual audio needs Android 13 or later.";
+        else
+            hint.Text = new[]
+            {
+                "Sound stays on the TV. The mirror is silent.",
+                "Play the TV audio on this PC.",
+                "Play on both devices. Requires Android 13+ and a compatible app."
+            }[Mode()];
+    }
+
+    void TestAudioSupport()
+    {
+        modes[2].IsChecked = true;
+        SetAudioSupport(30);
+        if (Mode() != 0 || modes[2].IsEnabled || !modes[1].IsEnabled)
+            throw new Exception("Android 11 should allow TV or PC only.");
+        Save();
+        SetAudioSupport(0);
+        Load();
+        if (audioApi != 30 || modes[2].IsEnabled || Mode() != 0)
+            throw new Exception("Saved TV compatibility was lost.");
+        Status("Connected", "Android 11 · Audio compatibility test");
+        Render("AudioCheck.png");
+        modes[1].IsChecked = true;
+        SetAudioSupport(32);
+        if (Mode() != 1 || modes[2].IsEnabled) throw new Exception("Android 12 audio");
+        SetAudioSupport(29);
+        if (Mode() != 0 || modes[1].IsEnabled || modes[2].IsEnabled) throw new Exception("Android 10 audio");
+        SetAudioSupport(33);
+        modes[2].IsChecked = true;
+        if (!modes[2].IsEnabled || Mode() != 2) throw new Exception("Android 13 audio");
+        ip.Text = "192.0.2.11";
+        if (audioApi != 0 || !modes[1].IsEnabled || !modes[2].IsEnabled) throw new Exception("New TV did not reset audio detection");
+        ip.Text = "192.0.2.10";
+        modes[0].IsChecked = true;
+    }
     void Status(string label, string msg)
     {
         bool pending = state.Text == "Connecting" || state.Text == "Pairing";
@@ -394,7 +451,9 @@ class ZTV
     {
         if (e.Data == null)
             return;
-        if (e.Data.Contains("ERROR"))
+        Log(e.Data);
+        if (Regex.IsMatch(e.Data, "audio.*(disabled|failed|unsupported|not supported)|disabling audio|failed to (capture|start|initialize) audio", RegexOptions.IgnoreCase)) noSound = true;
+        if (e.Data.Contains("ERROR") && err.Length == 0)
             err = e.Data;
         string value = FrameSize(e.Data);
         if (value != null)
@@ -521,7 +580,7 @@ class ZTV
             throw new InvalidOperationException("Use Test link or Start mirroring to verify this TV before saving.");
         Validate();
         Directory.CreateDirectory(Path.GetDirectoryName(prefs));
-        File.WriteAllLines(prefs, new[] { ip.Text.Trim(), port.Text.Trim(), Mode().ToString(), size.ToString(), Fps().ToString(), rate.Text.Trim(), light.ToString() });
+        File.WriteAllLines(prefs, new[] { ip.Text.Trim(), port.Text.Trim(), Mode().ToString(), size.ToString(), Fps().ToString(), rate.Text.Trim(), light.ToString(), audioApi.ToString() });
     }
 
     void Load()
@@ -529,7 +588,7 @@ class ZTV
         try
         {
             var a = File.ReadAllLines(prefs);
-            if (a.Length != 7)
+            if (a.Length != 7 && a.Length != 8)
                 return;
             Target(a[0], a[1]);
             Number(a[5], 200, "Bitrate");
@@ -543,6 +602,8 @@ class ZTV
             rate.Text = a[5];
             light = bool.Parse(a[6]);
             verifiedTarget = Target(a[0], a[1]);
+            int cached;
+            SetAudioSupport(a.Length == 8 && int.TryParse(a[7], out cached) && cached > 0 ? cached : 0);
         }
         catch
         {
@@ -778,18 +839,145 @@ class ZTV
         return host + ":" + num;
     }
 
-    string Args(string target, int mode, int api)
+    // A successful ADB handshake alone does not mean that video is available.
+    static int AudioMode(int requested, int api)
     {
-        if (mode == 2 && api < 33)
-            throw new Exception("Both requires Android 13 or later. Choose TV only or PC only.");
-        if (mode == 1 && api < 30)
-            throw new Exception("PC sound requires Android 11 or later. Choose TV only.");
-        return "-s " + target + new[]
+        if ((requested == 2 && api < 33) || (requested == 1 && api < 30))
+            return 0;
+        return requested;
+    }
+
+    string Args(string target, int mode, int api, bool recovery = false)
+    {
+        string audio = new[] {" --no-audio", "", " --audio-dup"}[AudioMode(mode, api)];
+        string video = recovery ? " --max-size=1920 --video-bit-rate=8M --max-fps=30 --video-codec=h264 --no-control"
+            : " --max-size=" + size + " --video-bit-rate=" + Number(rate.Text, 200, "Bitrate") + "M --max-fps=" + Fps();
+        return "-s " + target + audio + video + " --window-title=\"Z TV | Display\"";
+    }
+
+    readonly object logLock = new object();
+    readonly System.Collections.Generic.Queue<string> diagnostics = new System.Collections.Generic.Queue<string>();
+    volatile bool noSound;
+    bool stopRequested;
+
+    void Log(string line)
+    {
+        lock (logLock)
         {
-            " --no-audio",
-            " --require-audio",
-            " --audio-dup --require-audio"
-        }[mode] + " --max-size=" + size + " --video-bit-rate=" + Number(rate.Text, 200, "Bitrate") + "M --max-fps=" + Fps() + " --window-title=\"Z TV | Display\"";
+            if (diagnostics.Count >= 100)
+                diagnostics.Dequeue();
+            diagnostics.Enqueue(line);
+        }
+    }
+
+    void ShowDetails()
+    {
+        string lines;
+        lock (logLock)
+            lines = string.Join(Environment.NewLine, diagnostics);
+        if (string.IsNullOrEmpty(lines)) return;
+        var report = new TextBox {
+            Text = lines, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(15),
+            FontFamily = new FontFamily("Consolas"), FontSize = 13
+        };
+        new Window { Title = "Z TV | Connection details", Owner = w, Width = 670, Height = 440,
+            Content = report, Background = w.Background, WindowStartupLocation = WindowStartupLocation.CenterOwner }.ShowDialog();
+    }
+
+    async Task StartVideo(string target, int mode, int api, string detail)
+    {
+        int effective = AudioMode(mode, api);
+        stopRequested = false;
+        go.IsEnabled = true;
+        Caption("Stop mirroring");
+        for (int attempt=0; attempt<2; attempt++)
+        {
+            bool recovery = attempt != 0;
+            if (recovery) effective = 0;
+            string args = Args(target, effective, api, recovery);
+            Log("scrcpy " + args);
+            Status("Connecting", recovery ? "No video received. Retrying with TV audio and 30 FPS..." :
+                "TV linked. Waiting for the first video frame...");
+            err = "";
+            frame = null;
+            noSound = false;
+            bool received = false;
+            bool stalled = false;
+            using (var proc = new Process {StartInfo = Tool("scrcpy", args)})
+            {
+                proc.ErrorDataReceived += ReadLog;
+                proc.OutputDataReceived += ReadLog;
+                proc.Start();
+                mirror = proc;
+                try
+                {
+                    proc.BeginErrorReadLine();
+                    proc.BeginOutputReadLine();
+                    var timer = Stopwatch.StartNew();
+                    int groupAttempts = 0;
+                    bool grouped = false;
+                    string shown = null;
+                    int lastAudio = -1;
+                    while (!proc.HasExited)
+                    {
+                        proc.Refresh();
+                        string current = frame;
+                        IntPtr handle = proc.MainWindowHandle;
+                        if (!stopRequested && current != null && handle != IntPtr.Zero)
+                        {
+                            if (!received)
+                            {
+                                received = true;
+                                if (!Remember(target)) detail += " · Settings not saved";
+                            }
+                            int sound = noSound ? 0 : effective;
+                            if (current != shown || sound != lastAudio)
+                            {
+                                shown = current;
+                                lastAudio = sound;
+                                Live(current, sound, detail);
+                                if (recovery) notice.Text = "Video restored at 30 FPS, 8 Mbps. Sound stays on the TV.";
+                                else if (sound != mode) notice.Text = "Video connected. Audio forwarding unavailable. Sound stays on the TV.";
+                            }
+                            if (!grouped && groupAttempts++ < 3)
+                            {
+                                try { grouped = Taskbar.Group(new System.Windows.Interop.WindowInteropHelper(w).Handle, handle); }
+                                catch(Exception ex) { Log("Taskbar grouping: " + ex.Message); grouped = true; }
+                            }
+                        }
+                        if (!received && timer.Elapsed.TotalSeconds > 18)
+                        {
+                            stalled = true;
+                            Log("Timed out waiting for the video window and first frame.");
+                            if (!proc.HasExited) proc.Kill();
+                            break;
+                        }
+                        await Task.Delay(150);
+                        if (closing) return;
+                    }
+                    proc.WaitForExit();
+                    Log("scrcpy exit code: " + proc.ExitCode);
+                    if (stopRequested || (received && proc.ExitCode == 0))
+                    {
+                        Status("Idle", "Mirroring stopped. You can change audio output now.");
+                        return;
+                    }
+                    if (received || recovery)
+                    {
+                        Status("Stopped", (stalled ? "No video frame arrived." :
+                            err.Length == 0 ? "scrcpy exited with code " + proc.ExitCode + "." :
+                            err.Substring(0, Math.Min(90,err.Length))) + " Click here for details.");
+                        return;
+                    }
+                }
+                finally
+                {
+                    mirror = null;
+                    if (!proc.HasExited) { try { proc.Kill(); } catch (InvalidOperationException) {} }
+                }
+            }
+        }
     }
 
     async void Connect(bool start)
@@ -802,8 +990,9 @@ class ZTV
 
         try
         {
+            lock (logLock) diagnostics.Clear();
             string target = Target(ip.Text.Trim(), port.Text.Trim());
-            int mode = Mode();
+
             Validate();
             Busy(true);
             Status("Connecting", "Approve debugging on the TV if prompted.");
@@ -829,6 +1018,8 @@ class ZTV
             int api;
             if (!int.TryParse(data[0], out api))
                 throw new Exception("Could not read the Android version. Check TV authorization.");
+            SetAudioSupport(api);
+            int mode = Mode();
             if (data[2].Length > 0 && data[2].Length < 60)
                 device.Text = data[2];
             string detail = "Android " + data[1] + "  ·  " + target;
@@ -836,67 +1027,12 @@ class ZTV
             {
                 bool saved = Remember(target);
                 Busy(false);
-                Status("Connected", detail + (saved ? "  ·  Settings saved." : "  ·  Could not save settings."));
+                Status("Connected", detail + (saved ? "  ·  ADB verified. Settings saved." : "  ·  Could not save settings."));
                 return;
             }
 
-            string args = Args(target, mode, api);
-            err = "";
-            var proc = new Process
-            {
-                StartInfo = Tool("scrcpy", args)
-            };
-            frame = null;
-            proc.ErrorDataReceived += ReadLog;
-            proc.OutputDataReceived += ReadLog;
-            proc.Start();
-            mirror = proc;
-            proc.BeginErrorReadLine();
-            proc.BeginOutputReadLine();
-            go.IsEnabled = true;
-            Caption("Stop mirroring");
-            Status("Connected", detail);
-            string shown = null;
-            bool stored = false;
-            bool grouped = false;
-            int attempts = 0;
-            while (!proc.HasExited)
-            {
-                proc.Refresh();
-                string current = frame;
-                if (!grouped && attempts < 3 && proc.MainWindowHandle != IntPtr.Zero)
-                {
-                    grouped = Taskbar.Group(new System.Windows.Interop.WindowInteropHelper(w).Handle, proc.MainWindowHandle);
-                    attempts++;
-                }
-
-                if (state.Text != "Stopping" && (current != null || proc.MainWindowHandle != IntPtr.Zero) && (state.Text == "Connected" || current != shown))
-                {
-                    if (!stored)
-                    {
-                        stored = true;
-                        if (!Remember(target))
-                            detail += " · Settings not saved";
-                    }
-
-                    shown = current;
-                    Live(current, mode, detail);
-                }
-
-                await Task.Delay(350);
-                if (closing)
-                    return;
-            }
-
-            proc.WaitForExit();
-            bool failed = proc.ExitCode != 0 && state.Text != "Stopping";
-            proc.Dispose();
-            mirror = null;
-            Busy(false);
-            if (failed)
-                Status("Stopped", err.Length > 0 ? err : "Stream failed. Try TV only or check the TV connection.");
-            else
-                Status("Idle", "Mirroring stopped. You can change audio output now.");
+            try { await StartVideo(target, mode, api, detail); }
+            finally { Busy(false); }
         }
         catch (Exception ex)
         {
@@ -910,6 +1046,7 @@ class ZTV
         var p = mirror;
         if (p == null)
             return;
+        stopRequested = true;
         Status("Stopping", "Closing the TV window…");
         go.IsEnabled = false;
         try
@@ -947,12 +1084,16 @@ class ZTV
         img.EndInit();
         Get<Image>("logo").Source = img;
         w.Icon = BitmapFrame.Create(Resource("z.ico"));
+        Get<TextBlock>("version").Text = "v" + Assembly.GetExecutingAssembly().GetName().Version.ToString(2);
         Waves("art", 21, 306, 144);
         Waves("screen", 15, 136, 71);
         ip = Get<TextBox>("ip");
         port = Get<TextBox>("port");
         hint = Get<TextBlock>("hint");
         notice = Get<TextBlock>("notice");
+        notice.Cursor = System.Windows.Input.Cursors.Hand;
+        notice.ToolTip = "Click to see the latest mirroring details.";
+        notice.MouseLeftButtonUp += (s,e) => ShowDetails();
         state = Get<TextBlock>("state");
         device = Get<TextBlock>("device");
         go = Get<Button>("go");
@@ -971,6 +1112,7 @@ class ZTV
         {
             Status("Idle", "Test the new address or start mirroring.");
             device.Text = "Android TV";
+            SetAudioSupport(0);
         };
         ip.TextChanged += (s, e) => changed();
         port.TextChanged += (s, e) => changed();
@@ -1017,25 +1159,10 @@ class ZTV
                 passed++;
             }
 
-            try
-            {
-                Args("tv", 2, 32);
-            }
-            catch
-            {
-                passed++;
-            }
-
-            try
-            {
-                Args("tv", 1, 29);
-            }
-            catch
-            {
-                passed++;
-            }
-
-            if (passed != 4)
+            if (!Args("tv", 2, 32).Contains("--no-audio") || !Args("tv", 1, 29).Contains("--no-audio") ||
+                Args("tv",2,33).Contains("--require-audio") || !Args("tv",0,33,true).Contains("--max-fps=30"))
+                throw new Exception("Audio fallback failed");
+            if (passed != 2)
                 throw new Exception("Invalid input accepted");
             if (!Args("tv", 0, 33).Contains("--max-size=1920 --video-bit-rate=12M --max-fps=60"))
                 throw new Exception("Incorrect defaults");
@@ -1063,6 +1190,7 @@ class ZTV
             Load();
             if (ip.Text != "192.0.2.10" || port.Text != "5555")
                 throw new Exception("Address restore failed");
+            TestAudioSupport();
             TestVideo();
             CheckIndicators();
             Render("Dark.png");
@@ -1153,4 +1281,5 @@ class ZTV
         }
     }
 }
+
 
