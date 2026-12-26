@@ -1,6 +1,6 @@
 # Z TV
 
-Z TV is a Windows app by **darkjoyless** that simplifies wireless screen mirroring from an Android TV to a PC. Connect to your TV, choose where the sound plays, and adjust the frame rate and bitrate from one window. Z TV includes [scrcpy](https://github.com/Genymobile/scrcpy) and Android Debug Bridge (ADB), so you can start mirroring without installing separate tools or typing commands.
+Z TV is a Windows app by **DarkJoyless** that simplifies wireless screen mirroring from an Android TV to a PC. Connect to your TV, choose where the sound plays, and adjust the frame rate and bitrate from one window. Z TV includes [scrcpy](https://github.com/Genymobile/scrcpy) and Android Debug Bridge (ADB), so you can start mirroring without installing separate tools or typing commands to share screen or project via any platform incluiding (Discord).
 
 **This first release supports mirroring up to 1080p at 30 or 60 FPS.** The actual resolution depends on the Android display and the TV's video encoder.
 
